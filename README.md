@@ -21,6 +21,18 @@
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a>
 </p>
 
+
+## iOS client port
+
+This fork carries an iPhone/iPad client for the original Octopus SI OS. It reuses the production React interface inside a native SwiftUI/WKWebView shell and connects to the Linux Octopus host through authenticated HTTPS/WSS over a private Tailscale network. The iOS app is a remote client; the Octopus runtime and its policy boundary remain on the host.
+
+- [Build, sign, install and pair the iOS client](ios/README.md)
+- [iOS implementation plan and verified status](docs/ios-port-plan.md)
+- [245-method transport parity matrix](docs/ios-transport-parity.md)
+- [0.1.0 iOS test-build notes](docs/ios-release-notes-v0.1.0.md)
+
+The published IPA is intentionally unsigned for signing with your own certificate in Feather. This is an active port: see the status and limitations before treating it as feature-complete.
+
 ![Octopus OS](assets/octopus-os.gif)
 
 Octopus is an operating system for persistent agent work. Goals, permissions,

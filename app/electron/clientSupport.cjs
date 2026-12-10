@@ -5,6 +5,7 @@ const { collectSupportReport, supportReportText, supportIssueUrl } = require("./
 
 function createClientSupportHost({ app, BrowserWindow, ipcMain, dialog, clipboard, shell, home, application, accessStatus, runtime, progress, devUrl }) {
   const windows = new Map();
+  const mobileReports = new Map();
   function entry(event) {
     const value = windows.get(event.sender.id);
     if (!value || event.senderFrame !== event.sender.mainFrame) throw new Error("This action belongs to the problem report window.");
@@ -20,6 +21,59 @@ function createClientSupportHost({ app, BrowserWindow, ipcMain, dialog, clipboar
     if (value.activeHome !== home()) throw new Error("The active Home changed. Refresh the report before continuing.");
     if (typeof request.description !== "string" || request.description.length > 4000) throw new Error("Describe the problem in 4,000 characters or fewer.");
     return supportReportText(value.report, request.description);
+  }
+
+  async function collectMobile(token, request) {
+    const value = { token, report: null, generation: 0, activeHome: null, savedHome: null };
+    const accessProfile = profile(value);
+    if (!accessProfile || !["live", "lab", "watch"].includes(accessProfile)) throw new Error("Unlock Octopus before collecting a problem report.");
+    if (typeof request?.includeDetails !== "boolean") throw new Error("Choose whether to include error text.");
+    if (request.includeDetails && accessProfile !== "live") throw new Error("Unlock Octopus as Administrator to include error text.");
+    if (![undefined, "choose", "current"].includes(request.source)) throw new Error("Choose a report source using this window.");
+    let savedHome = null;
+    if (request.source === "choose") {
+      if (accessProfile !== "live") throw new Error("Unlock Octopus as Administrator to choose a saved Home.");
+      if (typeof request.savedHomePath !== "string" || !request.savedHomePath.trim()) throw new Error("Choose a saved Octopus Home.");
+      savedHome = await fs.realpath(request.savedHomePath);
+      const manifest = await fs.lstat(path.join(savedHome, "host.json")).catch(() => null);
+      if (!manifest?.isFile() || manifest.isSymbolicLink()) throw new Error("That folder does not contain an Octopus Home. Choose the preserved Home folder.");
+    }
+    const activeHome = home();
+    const selectedHome = savedHome ?? activeHome;
+    const report = await collectSupportReport({
+      application: application(), clientRoot: path.join(selectedHome, "client"), home: selectedHome,
+      runtime: savedHome ? null : runtime(), progress: savedHome ? null : progress(),
+      profile: accessProfile, includeDetails: request.includeDetails,
+    });
+    report.collection = savedHome
+      ? { mode: "saved_home", application_identity: "collector", target_application_build: "not_observed" }
+      : { mode: "current_home" };
+    if (report.access !== (profile(value) ?? "locked")) throw new Error("Client access changed while collecting the report.");
+    if (activeHome !== home()) throw new Error("The active Home changed while collecting the report.");
+    value.activeHome = activeHome;
+    value.savedHome = savedHome;
+    value.report = report;
+    mobileReports.set(token, value);
+    return { report, source: { kind: savedHome ? "saved" : "current", name: savedHome ? path.basename(savedHome) : "Current Home" } };
+  }
+
+  function mobileSnapshot(token, request) {
+    const value = mobileReports.get(token);
+    if (!value || !value.report || request?.reportId !== value.report.report_id) throw new Error("Refresh the report before continuing.");
+    if (value.report.access !== (profile(value) ?? "locked")) throw new Error("Client access changed. Refresh the report before continuing.");
+    if (value.activeHome !== home()) throw new Error("The active Home changed. Refresh the report before continuing.");
+    if (typeof request.description !== "string" || request.description.length > 4000) throw new Error("Describe the problem in 4,000 characters or fewer.");
+    return value;
+  }
+
+  function mobileText(token, request) {
+    const value = mobileSnapshot(token, request);
+    return { text: supportReportText(value.report, request.description), reportId: value.report.report_id };
+  }
+
+  function mobileIssueUrl(token, request) {
+    const value = mobileSnapshot(token, request);
+    return { url: supportIssueUrl(value.report, request.description) };
   }
   ipcMain.handle("octopus:support-collect", async (event, request) => {
     const value = entry(event);
@@ -109,7 +163,7 @@ function createClientSupportHost({ app, BrowserWindow, ipcMain, dialog, clipboar
     for (const value of windows.values()) if (value.token === token && !value.win.isDestroyed()) value.win.destroy();
   }
 
-  return { open, closeOwner };
+  return { open, closeOwner, collectMobile, mobileText, mobileIssueUrl };
 }
 
 module.exports = { createClientSupportHost };

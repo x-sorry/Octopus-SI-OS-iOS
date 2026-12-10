@@ -53,6 +53,7 @@ export type OctopusClientWindowCloseResolution = OctopusClientWindowCloseGuard &
 
 declare global {
   interface Window {
+    __OCTOPUS_MOBILE_CONFIG__?: { serverURL: string };
     octopusTransport?: {
       showClientContextMenu(request: OctopusClientContextMenuRequest): Promise<OctopusClientContextMenuResult>;
       cancelClientContextMenu(request: { requestId: string }): Promise<{ cancelled: boolean }>;
@@ -71,10 +72,14 @@ declare global {
       archiveHomeForFreshSetup?(request?: { reasons?: string[] }): Promise<{ archiving: true; proposedArchivePath: string }>;
       setupStorageEstimate?(): Promise<OctopusSetupStorageEstimate>;
       openProblemReport(): Promise<void>;
+      collectSupportReportMobile(request: { includeDetails: boolean; source?: "choose" | "current"; savedHomePath?: string }): Promise<{ report: Record<string, unknown>; source: { kind: "current" | "saved"; name: string } }>;
+      supportReportTextMobile(request: { reportId: string; description: string }): Promise<{ text: string; reportId: string }>;
+      supportIssueUrlMobile(request: { reportId: string; description: string }): Promise<{ url: string }>;
       runClientDoctor(): Promise<OctopusClientDoctorReport>;
       copyText(value: string): Promise<{ copied: true }>;
       logClientEvent(request: OctopusClientLogRequest): Promise<{ written: true }>;
       openClientLogs(): Promise<{ path: string }>;
+      exportClientLogs(): Promise<{ filename: string; base64: string; bytes: number; truncated: boolean }>;
       selectClientDirectory(request?: OctopusClientPathSelectionRequest): Promise<OctopusClientDirectorySelection>;
       selectClientAttachments(request: OctopusClientAttachmentSelectionRequest): Promise<OctopusClientAttachmentSelection>;
       stageDroppedAttachments(files: readonly File[]): Promise<OctopusClientAttachmentSelection & { fileIndices: number[] }>;

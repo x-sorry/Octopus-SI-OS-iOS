@@ -1,4 +1,5 @@
 const { WebSocket } = require("ws");
+const { EventEmitter } = require("node:events");
 
 const CONNECT_TIMEOUT_MS = 7_000;
 const COMMAND_TIMEOUT_MS = 7_000;
@@ -93,7 +94,7 @@ function createCdpViewerManager(options) {
   }
 
   function targetKey(session) {
-    return JSON.stringify([session.descriptor?.viewerUrl, session.descriptor?.data?.target_id]);
+    return JSON.stringify([session.descriptor?.viewerUrl ?? session.descriptor?.data?.host_generation ?? "", session.descriptor?.data?.target_id]);
   }
 
   function publishControl(key) {
@@ -160,9 +161,13 @@ function createCdpViewerManager(options) {
     const descriptor = await options.resolveSurface(session.workerEnvironmentId, session.surfaceId);
     validateProjectedCdpSurface(descriptor);
     if (descriptor.viewerUrl !== session.descriptor?.viewerUrl
+      || descriptor.protocol !== session.descriptor?.protocol
       || descriptor.runId !== session.descriptor?.runId
       || descriptor.formationRevision !== session.descriptor?.formationRevision
-      || stringValue(descriptor.data?.target_id) !== stringValue(session.descriptor?.data?.target_id)) {
+      || stringValue(descriptor.data?.target_id) !== stringValue(session.descriptor?.data?.target_id)
+      || stringValue(descriptor.data?.host_generation) !== stringValue(session.descriptor?.data?.host_generation)
+      || stringValue(descriptor.data?.engine_handle) !== stringValue(session.descriptor?.data?.engine_handle)
+      || stringValue(descriptor.data?.browser_context_id) !== stringValue(session.descriptor?.data?.browser_context_id)) {
       session.fail("The projected CDP room identity changed.");
       throw new Error("The projected CDP room identity changed.");
     }
@@ -175,6 +180,48 @@ function createCdpViewerManager(options) {
   }
 
   return { action, close, closeAll, closeOwner, closeSender, open, revalidate };
+}
+
+class ElectronDebuggerSocket extends EventEmitter {
+  constructor(debuggerInstance) {
+    super();
+    this.debugger = debuggerInstance;
+    this.readyState = WebSocket.OPEN;
+    this.onDebuggerMessage = (_event, method, params) => {
+      if (this.readyState !== WebSocket.OPEN) return;
+      this.emit("message", Buffer.from(JSON.stringify({ method, params })));
+    };
+    this.onDebuggerDetach = (_event, reason) => {
+      if (this.readyState === WebSocket.CLOSED) return;
+      this.cleanup();
+      this.readyState = WebSocket.CLOSED;
+      this.emit("close", 1006, Buffer.from(stringValue(reason) || "debugger detached"));
+    };
+    debuggerInstance.on("message", this.onDebuggerMessage);
+    debuggerInstance.once("detach", this.onDebuggerDetach);
+    Promise.resolve().then(() => { if (this.readyState === WebSocket.OPEN) this.emit("open"); });
+  }
+
+  send(raw) {
+    if (this.readyState !== WebSocket.OPEN) throw new Error("Native browser debugger is detached");
+    const request = JSON.parse(String(raw));
+    Promise.resolve().then(() => this.debugger.sendCommand(request.method, request.params ?? {})).then(
+      (result) => this.emit("message", Buffer.from(JSON.stringify({ id: request.id, result }))),
+      (error) => this.emit("message", Buffer.from(JSON.stringify({ id: request.id, error: { message: formatError(error) } }))),
+    );
+  }
+
+  cleanup() {
+    this.debugger.removeListener("message", this.onDebuggerMessage);
+    this.debugger.removeListener("detach", this.onDebuggerDetach);
+  }
+
+  close(code = 1000, reason = "client closed") {
+    if (this.readyState === WebSocket.CLOSED) return;
+    this.cleanup();
+    this.readyState = WebSocket.CLOSED;
+    this.emit("close", code, Buffer.from(String(reason)));
+  }
 }
 
 class CdpViewerSession {
@@ -220,13 +267,22 @@ class CdpViewerSession {
   }
 
   async connect() {
-    this.target = await resolveCdpTarget(
-      this.descriptor.viewerUrl,
-      stringValue(this.descriptor.data?.target_id),
-    );
+    if (this.descriptor.debugger) {
+      this.target = {
+        id: stringValue(this.descriptor.data?.target_id),
+        url: stringValue(this.descriptor.data?.url),
+        title: stringValue(this.descriptor.data?.title),
+      };
+      await this.openDebugger(this.descriptor.debugger);
+    } else {
+      this.target = await resolveCdpTarget(
+        this.descriptor.viewerUrl,
+        stringValue(this.descriptor.data?.target_id),
+      );
+      await this.openSocket(this.target.webSocketDebuggerUrl);
+    }
     this.url = this.target.url || this.url;
     this.title = this.target.title || this.title;
-    await this.openSocket(this.target.webSocketDebuggerUrl);
     await this.command("Page.enable");
     await this.command("Page.setLifecycleEventsEnabled", { enabled: true });
     await this.setVisible(this.visible);
@@ -281,6 +337,30 @@ class CdpViewerSession {
         if (!this.closed) {
           this.fail("The projected browser session disconnected.");
         }
+      });
+    });
+  }
+
+  openDebugger(debuggerInstance) {
+    return new Promise((resolve, reject) => {
+      if (this.closed) return reject(new Error("CDP viewer session is closed"));
+      const socket = new ElectronDebuggerSocket(debuggerInstance);
+      this.socket = socket;
+      let settled = false;
+      const timer = setTimeout(() => finish(new Error("Timed out while attaching to the native browser debugger")), CONNECT_TIMEOUT_MS);
+      const finish = (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve();
+      };
+      socket.once("open", () => finish());
+      socket.once("error", (error) => finish(new Error(`Native browser debugger failed: ${formatError(error)}`)));
+      socket.on("message", (data) => this.onMessage(data));
+      socket.on("close", (_code, reason) => {
+        if (!settled) finish(new Error(`Native browser debugger detached before initialization: ${String(reason || "closed")}`));
+        if (!this.closed) this.fail("The native browser debugger detached.");
       });
     });
   }
@@ -591,10 +671,16 @@ function validateProjectedCdpSurface(descriptor) {
   if (!descriptor || descriptor.kind !== "browser" || descriptor.mode !== "direct") {
     throw new Error("Worker Environment did not project a direct browser surface");
   }
-  if (stringValue(descriptor.protocol).toLowerCase() !== "cdp") {
-    throw new Error("Worker Environment browser surface is not a CDP transport");
+  const protocol = stringValue(descriptor.protocol).toLowerCase();
+  const nativeDebugger = protocol === "browser.native.v1"
+    && descriptor.debugger
+    && typeof descriptor.debugger.sendCommand === "function"
+    && typeof descriptor.debugger.on === "function";
+  if (protocol !== "cdp" && !nativeDebugger) {
+    throw new Error("Worker Environment browser surface is not a supported CDP transport");
   }
   requiredId(descriptor.data?.target_id, "projected target_id");
+  if (nativeDebugger) return;
   const address = requiredString(descriptor.viewerUrl, "projected CDP address");
   const url = new URL(address);
   if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) {

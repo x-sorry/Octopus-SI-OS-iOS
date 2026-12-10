@@ -169,6 +169,15 @@ contextBridge.exposeInMainWorld("octopusTransport", {
   openProblemReport() {
     return invokeAccess("octopus:support-open");
   },
+  collectSupportReportMobile(request) {
+    return invokeAccess("octopus:support-collect-mobile", request);
+  },
+  supportReportTextMobile(request) {
+    return invokeAccess("octopus:support-text-mobile", request);
+  },
+  supportIssueUrlMobile(request) {
+    return invokeAccess("octopus:support-issue-url-mobile", request);
+  },
   runClientDoctor() {
     return invokeAccess("octopus:client-doctor");
   },
@@ -180,6 +189,9 @@ contextBridge.exposeInMainWorld("octopusTransport", {
   },
   openClientLogs() {
     return invokeAccess("octopus:open-client-logs");
+  },
+  exportClientLogs() {
+    return invokeAccess("octopus:export-client-logs");
   },
   selectClientDirectory(request) {
     return invokeAccess("octopus:client-directory-select", request);

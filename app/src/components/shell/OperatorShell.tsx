@@ -1811,10 +1811,16 @@ export function OperatorShell({
   }, [closeSecondaryTabSet]);
 
   const openTargetInClientWindow = useCallback(async (target: NonNullable<ReturnType<typeof transferableWorkspacePaneTarget>>) => {
+    if (window.__OCTOPUS_MOBILE_CONFIG__) {
+      if (target.kind === "worker_environment") openWorkerEnvironmentPane(target.target);
+      else if (target.kind === "files") openFilesTab(target.openTarget, target.workspaceKey);
+      else if (target.kind === "surface") openSecondaryTab(secondaryPaneTab(target.workspaceKey, target.surfaceId, target.runId));
+      return { opened: true, presentation: "secondary-pane" as const };
+    }
     const open = window.octopusTransport?.openClientWindow;
     if (!open) throw new Error("Native client windows are unavailable.");
     return open({ initialTarget: target });
-  }, []);
+  }, [openFilesTab, openSecondaryTab, openWorkerEnvironmentPane]);
 
   const paneTransferBlockReason = useCallback((target: TransferableWorkspacePaneTarget, pane: "primary" | "secondary") => {
     if (target.kind === "worker_environment" && (!target.target.panelKind || target.target.panelKind === "browser")) return "Live browser adoption is unavailable for this viewer. The source browser remains in its window.";

@@ -48,7 +48,12 @@
     "gen:types": "node scripts/generate-schema-types.mjs",
     "gen:licenses": "node scripts/generate-client-licenses.mjs",
     "gen:code-theme-seeds": "node scripts/generate-code-theme-seeds.mjs",
-    "test:headless-setup": "node --test scripts/test-cli-headless.cjs"
+    "test:headless-setup": "node --test scripts/test-cli-headless.cjs",
+    "build:ios": "npm run build && node scripts/build-ios-assets.cjs",
+    "mobile:host": "OCTOPUS_MOBILE_HOST=1 OCTOPUS_MOBILE_HOST_HIDDEN=1 electron electron/main.cjs",
+    "mobile:pairing-token": "node scripts/mobile-pairing-token.cjs",
+    "test:mobile-bridge": "node --test scripts/test-mobile-remote-host.cjs && node scripts/test-ios-webview-bridge.cjs",
+    "mobile:host:visible": "OCTOPUS_MOBILE_HOST=1 electron electron/main.cjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

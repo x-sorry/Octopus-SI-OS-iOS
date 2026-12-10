@@ -22,6 +22,7 @@ export function AboutSection() {
   const [doctorState, setDoctorState] = useState<"idle" | "running" | "complete" | "error">("idle");
   const [welcomeState, setWelcomeState] = useState<"idle" | "ready" | "error">("idle");
   const updateState = useAppUpdateState();
+  const isMobileClient = Boolean(window.__OCTOPUS_MOBILE_CONFIG__);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateNow, setUpdateNow] = useState(() => Date.now());
   const updateRetryAt = updateState?.status === "error" ? updateState.retryAt : undefined;
@@ -82,8 +83,8 @@ export function AboutSection() {
     }
     setLogsState("opening");
     try {
-      await window.octopusTransport.openClientLogs();
-      setLogsState("opened");
+      const result = await window.octopusTransport.openClientLogs();
+      setLogsState(result && "saved" in result && result.saved === false ? "idle" : "opened");
     } catch {
       setLogsState("error");
     }
@@ -99,7 +100,7 @@ export function AboutSection() {
   }
 
   async function checkForUpdates() {
-    if (!window.octopusTransport?.checkForUpdates || updateChecking) return;
+    if (isMobileClient || !window.octopusTransport?.checkForUpdates || updateChecking) return;
     setUpdateChecking(true);
     try {
       await window.octopusTransport.checkForUpdates();
@@ -111,7 +112,7 @@ export function AboutSection() {
   }
 
   async function startAppUpdate() {
-    if (!window.octopusTransport?.startAppUpdate) return;
+    if (isMobileClient || !window.octopusTransport?.startAppUpdate) return;
     try {
       await window.octopusTransport.startAppUpdate();
     } catch (error) {
@@ -135,7 +136,9 @@ export function AboutSection() {
     || updateState?.status === "checking_compatibility"
     || updateState?.status === "installing";
   const updateRateLimited = Boolean(updateRetryAt && updateRetryAt > updateNow);
-  const updateDescription = updateState?.status === "available"
+  const updateDescription = isMobileClient
+    ? "iOS app updates are installed as signed IPAs through Feather. The desktop host updater is not used by this iPhone client."
+    : updateState?.status === "available"
     ? `Octopus ${updateState.version} is available on GitHub Releases.`
     : updateState?.status === "up-to-date"
       ? `Octopus ${updateState.currentVersion} is up to date.`
@@ -152,13 +155,13 @@ export function AboutSection() {
         title="About & Diagnostics"
       />
 
-      <OcGroup title="Application" description="Read-only facts reported by the current desktop process.">
+      <OcGroup title="Application" description="Read-only facts reported by the connected Octopus host.">
         <OcCard>
           <FactRow label="Application" value={info?.name ?? "Not reported in this environment"} />
           <FactRow label="Version" value={info ? `${info.version}${info.isPackaged ? "" : " · development"}` : "Not reported"} />
-          <FactRow label="Platform" value={info?.platform ?? "Not reported"} />
+          <FactRow label="Platform" value={isMobileClient ? `iOS client · ${info?.platform ?? "remote host"}` : info?.platform ?? "Not reported"} />
           <OcSettingsRow {...settingsTargetProps("about.update-channel")}
-            control={(
+            control={isMobileClient ? <OcStatus label="Installed via Feather" tone="neutral" /> : (
               <div className="settings-inline-actions">
                 {updateState?.status === "available" ? (
                   <>
@@ -231,13 +234,13 @@ export function AboutSection() {
           <OcSettingsRow {...settingsTargetProps("about.logs")}
             control={(
               <div className="settings-inline-actions">
-                {logsState === "opened" ? <OcStatus label="Opened" tone="success" /> : null}
+                {logsState === "opened" ? <OcStatus label={isMobileClient ? "Shared" : "Opened"} tone="success" /> : null}
                 <OcButton disabled={logsState === "opening"} onClick={() => void openLogs()}>
-                  {logsState === "opening" ? "Opening…" : "Open logs"}
+                  {logsState === "opening" ? (isMobileClient ? "Preparing…" : "Opening…") : (isMobileClient ? "Share logs" : "Open logs")}
                 </OcButton>
               </div>
             )}
-            description="Opens the local rotating JSONL log written by the desktop client."
+            description={isMobileClient ? "Exports the latest bounded portion of the host's rotating JSONL log to the iOS share sheet." : "Opens the local rotating JSONL log written by the desktop client."}
             label="Logs"
           />
           <FactRow label="Projection generation" value={String(generation)} />

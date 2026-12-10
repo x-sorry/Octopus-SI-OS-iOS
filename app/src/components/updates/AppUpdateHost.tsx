@@ -44,6 +44,10 @@ export function useAppUpdateState(): OctopusAppUpdateState | null {
 
   useEffect(() => {
     const transport = window.octopusTransport;
+    if (window.__OCTOPUS_MOBILE_CONFIG__) {
+      setState({ status: "disabled", currentVersion: "", releasePageUrl: "" });
+      return;
+    }
     if (!transport?.updateState) return;
     let active = true;
     void transport.updateState().then((initial) => {

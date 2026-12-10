@@ -82,6 +82,7 @@ async function browserLeafCheck(coordinates) {
     naturalWidth = 1200; naturalHeight = 800;
     decode() { return new Promise((resolve) => decodes.push(resolve)); }
   }
+  dom.window.__OCTOPUS_MOBILE_CONFIG__ = { serverURL: "http://127.0.0.1" };
   dom.window.octopusTransport = {
     onCdpViewerEvent: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
     openCdpViewer: (request) => f.open(request.attachmentId, request.visible),
@@ -104,7 +105,7 @@ async function browserLeafCheck(coordinates) {
         dataText: (data, key) => typeof data[key] === "string" ? data[key] : "", isViewerUrl: (value) => /^https?:/.test(value) },
   });
   const root = createRoot(dom.window.document.getElementById("root"));
-  const props = { active: true, environment: { id: "room-1", runId: "run-1", lifecycle: "active" }, surface: { id: "browser", kind: "browser", mode: "direct", protocol: "cdp", viewerUrl: f.descriptor.viewerUrl, data: { target_id: "page-1", url: "https://example.test/page" } } };
+  const props = { active: true, environment: { id: "room-1", runId: "run-1", lifecycle: "active" }, surface: { id: "browser", kind: "browser", mode: "direct", protocol: "browser.native.v1", data: { target_id: "page-1", host_generation: "host-1", engine_handle: "engine-1", browser_context_id: "context-1", url: "https://example.test/page" } } };
   try {
     await React.act(async () => root.render(React.createElement(module.exports.BrowserSurface, props)));
     assert.match(dom.window.document.body.textContent, /Waiting for browser frame/);
@@ -132,11 +133,66 @@ async function browserLeafCheck(coordinates) {
     await React.act(async () => root.render(React.createElement(module.exports.BrowserSurface, { ...props, surface: { ...props.surface, data: { target_id: "" } } })));
     assert.equal(f.sockets[1].readyState, 3);
     assert.equal(dom.window.document.querySelector("canvas"), null);
-    assert.match(dom.window.document.body.textContent, /has not projected an exact browser target/);
+    assert.match(dom.window.document.body.textContent, /projected target_id|browser target/);
   } finally {
     await React.act(async () => root.unmount()); f.manager.closeAll(); dom.window.close();
     for (const [key, descriptor] of Object.entries(saved)) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
   }
+}
+
+async function nativeDebuggerCheck() {
+  const f = fixture();
+  const debuggerInstance = new EventEmitter();
+  const commands = [];
+  debuggerInstance.sendCommand = async (method, params = {}) => {
+    commands.push({ method, params });
+    if (method === "Page.getNavigationHistory") return {
+      currentIndex: 0,
+      entries: [{ id: 1, url: "https://native-browser.test/", title: "Native browser" }],
+    };
+    return {};
+  };
+  const descriptor = {
+    kind: "browser", mode: "direct", protocol: "browser.native.v1",
+    runId: "native-run", formationRevision: "9", readOnly: false,
+    data: {
+      target_id: "native-target", host_generation: "host-generation-1",
+      engine_handle: "engine-1", browser_context_id: "context-1",
+      url: "https://native-browser.test/", title: "Native browser",
+    },
+    debugger: debuggerInstance,
+  };
+  const manager = f.context.module.exports.createCdpViewerManager({ resolveSurface: async () => descriptor });
+  try {
+    const opened = await manager.open("operator", f.sender, {
+      attachmentId: "native-debugger-viewer", visible: true,
+      workerEnvironmentId: "native-room", surfaceId: "native-browser",
+    });
+    assert.equal(opened.connected, true);
+    assert.equal(opened.targetId, "native-target");
+    assert.ok(commands.some((entry) => entry.method === "Page.startScreencast"));
+    debuggerInstance.emit("message", {}, "Page.screencastFrame", {
+      sessionId: 7, data: "bmF0aXZl", metadata: { deviceWidth: 1200, deviceHeight: 800, pageScaleFactor: 1 },
+    });
+    await new Promise(setImmediate);
+    assert.ok(f.events.some((event) => event.type === "frame" && event.data === "bmF0aXZl"));
+    assert.ok(commands.some((entry) => entry.method === "Page.screencastFrameAck" && entry.params.sessionId === 7));
+    await manager.action("operator", f.sender, { sessionId: opened.sessionId, action: "claimControl" });
+    await manager.action("operator", f.sender, { sessionId: opened.sessionId, action: "mouse", eventType: "mousePressed", x: 12, y: 18, button: "left", clickCount: 1 });
+    assert.ok(commands.some((entry) => entry.method === "Input.dispatchMouseEvent"));
+    manager.close("operator", f.sender, { sessionId: opened.sessionId });
+    assert.equal(debuggerInstance.listenerCount("message"), 0);
+
+    const readOnlyDescriptor = { ...descriptor, readOnly: true };
+    const readOnlyManager = f.context.module.exports.createCdpViewerManager({ resolveSurface: async () => readOnlyDescriptor });
+    try {
+      const readOnly = await readOnlyManager.open("operator", f.sender, {
+        attachmentId: "native-debugger-readonly", visible: true,
+        workerEnvironmentId: "native-room", surfaceId: "native-browser",
+      });
+      await assert.rejects(readOnlyManager.action("operator", f.sender, { sessionId: readOnly.sessionId, action: "claimControl" }), /read-only|released/);
+    } finally { readOnlyManager.closeAll(); }
+  } finally { manager.closeAll(); f.manager.closeAll(); }
 }
 
 async function main() {
@@ -218,8 +274,9 @@ async function main() {
   assert.equal(result.hiddenFramesForwarded, 0);
   assert.equal(result.screencastStarts, 0);
   assert.equal(result.framesAcknowledged, 12);
+  await nativeDebuggerCheck();
   await browserLeafCheck({ browserImagePoint });
-  process.stdout.write(`CDP viewer protocol contracts passed; ${JSON.stringify(result)}\n`);
+  process.stdout.write(`CDP viewer protocol contracts passed, including native Electron Debugger presentation; ${JSON.stringify(result)}\n`);
 }
 
 main().catch((error) => { process.stderr.write(`${error.stack}\n`); process.exitCode = 1; });

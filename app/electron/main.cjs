@@ -108,6 +108,7 @@ const {
 const { createCodexUsageReader } = require("./codexUsage.cjs");
 const { createTerminalHost } = require("./terminalHost.cjs");
 const { createRuntimeHost } = require("./runtimeHost.cjs");
+const { createMobileRemoteHost } = require("./mobileRemoteHost.cjs");
 const { transcribeClientDictation, dictationFailure } = require("./clientDictation.cjs");
 const { createClientDictationStream } = require("./clientDictationStream.cjs");
 const { createClientDictationRecordings } = require("./clientDictationRecordings.cjs");
@@ -190,6 +191,7 @@ let operatorChatClientLoader = null;
 const runtimeEventSubscriptions = new Map();
 let terminalHost = null;
 let primaryWindow = null;
+let mobileRemoteHost = null;
 const paneDestinationPresentations = new WeakMap();
 const clientWindows = createClientWindowRegistry({
   onTransferEnd({ completion, destinationWebContentsId, finalized, sourceWebContentsId }) {
@@ -291,6 +293,7 @@ let nativeCommandShortcuts = {};
 const accessInheritanceClaims = new Map();
 const terminalSenderIds = new Set();
 const MAX_CLIENT_LOG_BYTES = 4 * 1024 * 1024;
+const MAX_CLIENT_LOG_EXPORT_BYTES = 2 * 1024 * 1024;
 let latestSetupProgress = null;
 let clientSupportHost = null;
 
@@ -1349,7 +1352,30 @@ async function resolveProjectedWorkerEnvironmentSurface(workerEnvironmentId, sur
 }
 
 async function resolveProjectedCdpSurface(workerEnvironmentId, surfaceId) {
-  return resolveProjectedWorkerEnvironmentSurface(workerEnvironmentId, surfaceId);
+  const descriptor = await resolveProjectedWorkerEnvironmentSurface(workerEnvironmentId, surfaceId);
+  if (descriptor.protocol !== "browser.native.v1") return descriptor;
+  if (descriptor.environmentKind !== "browser_session" || descriptor.mode !== "direct") {
+    throw new Error("Native browser CDP fallback requires an active direct browser-session target.");
+  }
+  requireNativeDesktopAccess();
+  const projection = {
+    protocol: "browser.native.v1",
+    worker_environment_id: workerEnvironmentId,
+    formation_pin: descriptor.formationPin,
+    engine_handle: descriptor.data?.engine_handle,
+    host_generation: descriptor.data?.host_generation,
+    browser_context_id: descriptor.data?.browser_context_id,
+    target_id: descriptor.data?.target_id,
+  };
+  const host = requireNativeBrowserHost();
+  const target = host.getTarget(projection);
+  const debuggerSession = host.getDebugger(projection);
+  return {
+    ...descriptor,
+    readOnly: target.model_active === true,
+    debugger: debuggerSession,
+    data: { ...descriptor.data, url: target.url, title: target.title },
+  };
 }
 
 function getClientSurfaceDocumentStore() {
@@ -2222,7 +2248,7 @@ function createWindow(inheritedAccessToken = "", options = {}) {
   applyWindowBackdrop(win, true);
 
   win.once("ready-to-show", () => {
-    if (options.deferredShow) return;
+    if (options.deferredShow || (process.env.OCTOPUS_MOBILE_HOST_HIDDEN ?? "") === "1") return;
     if (primary && windowState.maximized) win.maximize();
     if (primary && windowState.fullscreen) win.setFullScreen(true);
     win.show();
@@ -2560,6 +2586,12 @@ function publishWorkerEnvironmentWindowTarget(win, target) {
 }
 
 function loadRendererWindow(win, query = {}) {
+  // The mobile-only host needs a primary Electron sender for the original IPC surface,
+  // not a second copy of the full React desktop UI.
+  if ((process.env.OCTOPUS_MOBILE_HOST ?? "") === "1" && (process.env.OCTOPUS_MOBILE_HOST_HIDDEN ?? "") === "1") {
+    void win.loadFile(path.join(__dirname, "mobile-host.html"));
+    return;
+  }
   // App windows remain on their shell. Links use explicit browser or Files actions;
   // renderer-initiated document navigation must not replace the application.
   win.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -2803,6 +2835,21 @@ if (!gotSingleInstanceLock) {
     grantLocalMediaPermissions();
     ensureRuntimeHost();
     createWindow();
+    if ((process.env.OCTOPUS_MOBILE_HOST ?? "") === "1") {
+      mobileRemoteHost = createMobileRemoteHost({
+        app,
+        ipcMain,
+        primaryWindow,
+        port: Number(process.env.OCTOPUS_MOBILE_PORT) || undefined,
+        pairingTokenOverride: process.env.NODE_ENV === "test" && !app.isPackaged
+          ? process.env.OCTOPUS_MOBILE_TEST_TOKEN
+          : undefined,
+      });
+      void mobileRemoteHost.start().catch((error) => {
+        appendClientLog("error", "mobile.host.start_failed", { message: error instanceof Error ? error.message : String(error) });
+        console.error("Octopus mobile host failed to start:", error);
+      });
+    }
     if (app.isPackaged) void getClientUpdater().checkOnce().catch(() => {});
     if (hasLocalHome) void initializeRuntimeHost().catch((error) => appendClientLog("error", "client.startup_failed", {
       message: error instanceof Error ? error.message : String(error),
@@ -2907,6 +2954,8 @@ function startClientQuitCleanup() {
 }
 
 function closeClientResources() {
+  void mobileRemoteHost?.close();
+  mobileRemoteHost = null;
   if (!updaterQuitInProgress) clientUpdater?.dispose();
   chatgptSignIn?.dispose();
   applicationConnectionHost?.dispose();
@@ -3321,6 +3370,21 @@ ipcMain.handle("octopus:support-open", async (event, token) => {
   getClientSupportHost().open(token);
 });
 
+ipcMain.handle("octopus:support-collect-mobile", async (event, token, request) => {
+  if (!clientWindows.entryForWebContents(event.sender.id) || event.senderFrame !== event.sender.mainFrame) throw new Error("Problem reports must be collected from the Octopus client.");
+  return getClientSupportHost().collectMobile(token, request);
+});
+
+ipcMain.handle("octopus:support-text-mobile", async (event, token, request) => {
+  if (!clientWindows.entryForWebContents(event.sender.id) || event.senderFrame !== event.sender.mainFrame) throw new Error("Problem reports must be read from the Octopus client.");
+  return getClientSupportHost().mobileText(token, request);
+});
+
+ipcMain.handle("octopus:support-issue-url-mobile", async (event, token, request) => {
+  if (!clientWindows.entryForWebContents(event.sender.id) || event.senderFrame !== event.sender.mainFrame) throw new Error("Problem reports must be opened from the Octopus client.");
+  return getClientSupportHost().mobileIssueUrl(token, request);
+});
+
 ipcMain.handle("octopus:client-doctor", async (_event, token) => {
   getClientAccessController().requireSession(token, ["live"]);
   return runClientDoctor({ roots: clientSetupPackageRoots() });
@@ -3481,6 +3545,21 @@ ipcMain.handle("octopus:open-client-logs", async (_event, token) => {
   const result = await shell.openPath(path.dirname(logPath));
   if (result) throw new Error(result);
   return { path: logPath };
+});
+
+ipcMain.handle("octopus:export-client-logs", async (_event, token) => {
+  const { profile } = getClientAccessController().requireSession(token, ["live", "lab", "watch"]);
+  const logPath = await appendClientLog("info", "diagnostics.logs_exported", { profile });
+  const handle = await fs.promises.open(logPath, "r");
+  try {
+    const stat = await handle.stat();
+    const start = Math.max(0, stat.size - MAX_CLIENT_LOG_EXPORT_BYTES);
+    const buffer = Buffer.alloc(Math.max(0, stat.size - start));
+    if (buffer.length) await handle.read(buffer, 0, buffer.length, start);
+    return { filename: path.basename(logPath), base64: buffer.toString("base64"), bytes: buffer.length, truncated: start > 0 };
+  } finally {
+    await handle.close();
+  }
 });
 
 ipcMain.handle("octopus:client-attachments-select", async (event, token, request) => {

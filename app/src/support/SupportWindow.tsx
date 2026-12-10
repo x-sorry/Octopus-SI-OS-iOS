@@ -59,9 +59,12 @@ export function SupportWindow() {
   return (
     <main className="flex h-screen flex-col bg-token-main-surface-primary text-token-foreground">
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
-        <header>
-          <h1 className="text-xl font-semibold">Report a problem</h1>
-          <p className="mt-2 text-sm text-token-description-foreground">Tell us what happened. Review your diagnostics before sharing them.</p>
+        <header className="flex items-start justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-semibold">Report a problem</h1>
+            <p className="mt-2 text-sm text-token-description-foreground">Tell us what happened. Review your diagnostics before sharing them.</p>
+          </div>
+          {window.__OCTOPUS_MOBILE_CONFIG__ ? <OcButton onClick={() => void window.octopusTransport?.windowControl?.("close")} size="sm" variant="ghost">Back</OcButton> : null}
         </header>
         <OcTextArea autoFocus label="What went wrong?" showLabel textareaClassName="min-h-32" id="support-description" maxLength={4000} onChange={(event) => setDescription(event.target.value)} placeholder="What were you doing, and what did you expect to happen?" value={description} />
         <section aria-label="Diagnostics" className="space-y-3">

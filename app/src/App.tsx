@@ -26,6 +26,7 @@ import { AppUpdateHost } from "./components/updates/AppUpdateHost";
 import { ClientPreferencesProvider } from "./clientPreferences";
 import { useRuntimeHost } from "./runtimeHost";
 import { MAIN_CLIENT_WINDOW_BOOTSTRAP } from "./shell/clientWindowModel";
+import { SupportWindow } from "./support/SupportWindow";
 
 const QuickTaskAccessUnavailable = lazy(() => import("./components/QuickTaskWindow").then((module) => ({ default: module.QuickTaskAccessUnavailable })));
 const QuickTaskWindow = lazy(() => import("./components/QuickTaskWindow").then((module) => ({ default: module.QuickTaskWindow })));
@@ -145,6 +146,10 @@ export function App() {
         <AppToastViewport />
       </Suspense>
     );
+  }
+
+  if (windowMode === "support") {
+    return <SupportWindow />;
   }
 
   if (showWelcome) {

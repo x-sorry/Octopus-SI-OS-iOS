@@ -31,11 +31,19 @@ import { BrowserDownloads } from "./BrowserDownloads";
 
 type CdpBrowserFrame = { data: string; metadata: OctopusCdpViewerFrameMetadata; mimeType: "image/jpeg" };
 
+function isMobileBrowserRuntime() {
+  return typeof window !== "undefined"
+    && Boolean((window as Window & { __OCTOPUS_MOBILE_CONFIG__?: unknown }).__OCTOPUS_MOBILE_CONFIG__);
+}
+
 export function BrowserSurface({ active, environment, surface }: { active: boolean; environment: WorkerEnvironmentProjection; surface?: WorkerEnvironmentSurfaceProjection }) {
   if (surface?.mode === "direct" && surface.protocol === "browser.native.downloads.v1") {
     return <BrowserDownloads active={active} environment={environment} key={JSON.stringify([environment.id, surface.id, surface.data.host_generation, surface.data.formation_pin])} surface={surface} standalone />;
   }
   if (surface?.protocol === "browser.native.v1") {
+    if (isMobileBrowserRuntime() && surface.mode === "direct") {
+      return <ProjectedBrowserSurface active={active} environment={environment} surface={surface} />;
+    }
     if (surface.mode === "evidence" || surface.status === "unavailable") {
       return <UnavailableNativeBrowserSurface environment={environment} surface={surface} />;
     }
@@ -142,7 +150,8 @@ function ProjectedBrowserSurface({ active, environment, surface }: { active: boo
   const evidencePage = surface?.mode === "evidence" ? browserPageFromSurface(surface) : null;
   const fixturePage = fixtureHistory[fixtureCursor] ?? fixturePages[0] ?? browserPageFromSurface(surface);
   const protocol = surface?.protocol.trim().toLowerCase() ?? "";
-  const requiresNativeAttach = surface?.mode === "direct" && protocol === "cdp";
+  const mobileNativeBrowser = protocol === "browser.native.v1" && isMobileBrowserRuntime();
+  const requiresNativeAttach = surface?.mode === "direct" && (protocol === "cdp" || mobileNativeBrowser);
   const cdpTransportAvailable = requiresNativeAttach
     && Boolean(window.octopusTransport?.openCdpViewer)
     && Boolean(window.octopusTransport?.cdpViewerAction)

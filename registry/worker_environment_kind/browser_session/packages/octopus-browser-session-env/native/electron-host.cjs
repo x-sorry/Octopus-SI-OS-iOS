@@ -1294,7 +1294,12 @@ function createBrowserEngineHost({ electron, hostRoot, engineProof, engineMode =
       const result = request.operation === 'list' ? await permissions.list(current) : await permissions.remove(request.id, current);
       await current(); return { hostGeneration: generation, ...result };
     },
-    getTarget(projection) { const target = resolve(projection); return { engine, ...targetInfo(target), engine_handle: target.room.handle, host_generation: generation, viewport_confirmed: target.viewportKnown }; },
+    getTarget(projection) { const target = resolve(projection); return { engine, ...targetInfo(target), engine_handle: target.room.handle, host_generation: generation, viewport_confirmed: target.viewportKnown, model_active: modelActive(target) }; },
+    getDebugger(projection) {
+      const target = resolve(projection);
+      assert(target.contents.debugger.isAttached(), 'Native browser target debugger is not attached', 'target_unavailable');
+      return target.contents.debugger;
+    },
     listTargetsForProjection(projection) {
       object(projection, ['protocol', 'worker_environment_id', 'formation_pin', 'engine_handle', 'host_generation', 'browser_context_id']);
       const room = resolveRoom(projection);
